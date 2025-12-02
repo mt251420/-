@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>보일의 법칙 시뮬레이터</title>
+    <!-- Tailwind CSS CDN --><script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js CDN for the pressure graph --><script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+            color: #333;
+        }
+        #simulatorCanvas {
+            background-color: #f0f9ff; /* Light blue background for the container */
+            border: 2px solid #a3e635; /* Lime green border */
+            border-bottom-left-radius: 0.75rem;
+            border-bottom-right-radius: 0.75rem;
+        }
+        .piston-top {
+            background-color: #f87171; /* Red-500 */
+            border: 2px solid #ef4444; /* Red-600 */
+            border-top-left-radius: 0.5rem;
+            border-top-right-radius: 0.5rem;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            position: absolute;
+            width: 100%;
+            height: 20px; /* Fixed height of the piston top */
+            z-index: 10;
+        }
+        .piston-rod {
+            background-color: #d1d5db; /* Gray-300 */
+            border: 1px solid #9ca3af; /* Gray-400 */
+            position: absolute;
+            left: calc(50% - 5px); /* Center the rod */
+            width: 10px;
+            height: 50px; /* Fixed height for the rod extending upwards */
+            z-index: 9;
+        }
+        .piston-container {
+            position: relative;
+            background-color: #ffffff;
+            border: 2px solid #cbd5e1;
+            border-radius: 0.75rem;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            overflow: hidden; /* To keep particles inside */
+        }
+        .chart-container {
+            min-height: 300px;
+        }
+        .slider-container label {
+            font-weight: 600;
+            color: #1f2937;
+        }
+    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#10b981', // Emerald
+                        secondary: '#3b82f6', // Blue
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="p-4 md:p-8">
+
+    <div class="max-w-7xl mx-auto">
+        <h1 class="text-3xl font-extrabold text-primary mb-6 border-b pb-2">
+            🧪 보일의 법칙 시뮬레이터 (기체의 압력과 부피)
+        </h1>
+
+        <div class="flex flex-col lg:flex-row gap-8">
+            <!-- Control Panel (Left/Top) --><div class="control-panel p-6 bg-white rounded-xl shadow-lg lg:w-1/4 min-w-[280px]">
+                <h2 class="text-xl font-bold mb-4 text-gray-800">실험 설정</h2>
+
+                <!-- Volume Control --><div class="slider-container mb-6">
+                    <label for="volumeSlider" class="block text-sm mb-2">
+                        용기 부피 (<span id="volumeValue">50</span>%)
+                    </label>
+                    <input type="range" id="volumeSlider" min="10" max="100" value="50" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer range-lg accent-primary">
+                </div>
+
+                <div class="mt-8 space-y-3">
+                    <h3 class="text-lg font-semibold text-gray-700 border-b pb-2">현재 상태</h3>
+                    <div class="p-3 bg-blue-50 border-l-4 border-blue-600 rounded-lg text-gray-700">
+                        <span class="font-bold text-sm">측정 압력 (Pressure):</span> <span id="pressureOutput" class="text-secondary font-mono">0.00 kPa</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Simulation Area (Center) --><div class="flex-1 flex flex-col items-center">
+                <h2 class="text-xl font-bold mb-4 text-gray-800">기체 분자 운동</h2>
+                <div id="pistonWrapper" class="piston-container w-full max-w-lg overflow-hidden relative">
+                    <!-- Piston Rod (adjust top dynamically) --><div id="pistonRod" class="piston-rod" style="top: -20px;"></div>
+                    <!-- Piston Top (adjust top dynamically) --><div id="pistonTop" class="piston-top" style="top: 30px;"></div>
+                    <canvas id="simulatorCanvas" class="w-full" height="400"></canvas>
+                </div>
+            </div>
+
+            <!-- Pressure Graph (Right) --><div class="lg:w-1/3 flex flex-col">
+                <h2 class="text-xl font-bold mb-4 text-gray-800">압력 변화 그래프</h2>
+                <div class="chart-container p-4 bg-white rounded-xl shadow-lg">
+                    <canvas id="pressureChart"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        // --- Simulation Constants ---
+        const NUM_PARTICLES = 50;
+        const PARTICLE_RADIUS = 3;
+        const PARTICLE_SPEED_MAGNITUDE = 2; // Base speed for particles
+        const PRESSURE_DECAY_RATE = 0.95; // How quickly pressure "resets" each frame
+        const COLLISION_IMPACT = 0.5; // How much a collision contributes to pressure
+
+        // --- DOM Elements ---
+        const canvas = document.getElementById('simulatorCanvas');
+        const ctx = canvas.getContext('2d');
+        const volumeSlider = document.getElementById('volumeSlider');
+        const volumeValueSpan = document.getElementById('volumeValue');
+        const pressureOutput = document.getElementById('pressureOutput');
+        const pistonTop = document.getElementById('pistonTop');
+        const pistonRod = document.getElementById('pistonRod');
+        const pistonWrapper = document.getElementById('pistonWrapper');
+
+        // --- Chart Elements ---
+        let pressureChart;
+        const chartData = {
+            labels: Array.from({ length: 30 }, (_, i) => ''), // Last 30 data points
+            datasets: [{
+                label: '압력 (Pressure)',
+                data: Array(30).fill(0),
+                borderColor: 'rgb(59, 130, 246)', // Tailwind blue-500
+                backgroundColor: 'rgba(59, 130, 246, 0.2)',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 0, // Hide points
+                fill: true
+            }]
+        };
+
+        // --- Simulation State ---
+        let particles = [];
+        let containerHeight = canvas.height; // Max container height (initial)
+        let currentVolumePercentage = parseInt(volumeSlider.value);
+        let currentPressure = 0; // Accumulated pressure from collisions
+        let animationFrameId = null;
+
+        /**
+         * Represents a gas particle.
+         */
+        class Particle {
+            constructor(x, y, vx, vy) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+            }
+
+            update(containerWidth, currentContainerHeight) {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Wall collisions (bounce)
+                if (this.x - PARTICLE_RADIUS < 0 || this.x + PARTICLE_RADIUS > containerWidth) {
+                    this.vx *= -1;
+                    // Add pressure from horizontal collision
+                    currentPressure += COLLISION_IMPACT * Math.abs(this.vx);
+                }
+                if (this.y - PARTICLE_RADIUS < 0 || this.y + PARTICLE_RADIUS > currentContainerHeight) {
+                    this.vy *= -1;
+                    // Add pressure from vertical collision
+                    currentPressure += COLLISION_IMPACT * Math.abs(this.vy);
+                }
+
+                // Keep particles within bounds explicitly
+                if (this.x - PARTICLE_RADIUS < 0) this.x = PARTICLE_RADIUS;
+                if (this.x + PARTICLE_RADIUS > containerWidth) this.x = containerWidth - PARTICLE_RADIUS;
+                if (this.y - PARTICLE_RADIUS < 0) this.y = PARTICLE_RADIUS;
+                if (this.y + PARTICLE_RADIUS > currentContainerHeight) this.y = currentContainerHeight - PARTICLE_RADIUS;
+            }
+
+            draw(ctx) {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, PARTICLE_RADIUS, 0, Math.PI * 2);
+                ctx.fillStyle = '#60a5fa'; // Blue-400
+                ctx.fill();
+            }
+        }
+
+        /**
+         * Initializes particles with random positions and velocities.
+         */
+        const initializeParticles = (containerWidth, containerHeight) => {
+            particles = [];
+            for (let i = 0; i < NUM_PARTICLES; i++) {
+                const x = Math.random() * (containerWidth - 2 * PARTICLE_RADIUS) + PARTICLE_RADIUS;
+                const y = Math.random() * (containerHeight - 2 * PARTICLE_RADIUS) + PARTICLE_RADIUS;
+
+                let vx = (Math.random() - 0.5) * 2 * PARTICLE_SPEED_MAGNITUDE;
+                let vy = (Math.random() - 0.5) * 2 * PARTICLE_SPEED_MAGNITUDE;
+
+                // Ensure minimum speed to prevent particles from getting stuck
+                if (Math.abs(vx) < 0.5) vx = vx > 0 ? 0.5 : -0.5;
+                if (Math.abs(vy) < 0.5) vy = vy > 0 ? 0.5 : -0.5;
+                
+                particles.push(new Particle(x, y, vx, vy));
+            }
+        };
+
+        /**
+         * Draws the current state of the simulation.
+         */
+        const drawSimulation = (currentContainerHeight) => {
+            const containerWidth = canvas.width;
+            ctx.clearRect(0, 0, containerWidth, canvas.height);
+
+            // Draw current container boundaries (inside the canvas)
+            ctx.strokeStyle = '#a3e635'; // Lime green
+            ctx.lineWidth = 2;
+            ctx.strokeRect(0, 0, containerWidth, currentContainerHeight);
+
+            particles.forEach(p => p.draw(ctx));
+        };
+
+        /**
+         * Updates the chart with new pressure data.
+         */
+        const updateChart = (pressure) => {
+            chartData.datasets[0].data.shift(); // Remove the oldest data point
+            chartData.datasets[0].data.push(pressure); // Add the new data point
+            pressureChart.update();
+        };
+
+        /**
+         * Main animation loop.
+         */
+        const animate = () => {
+            // Update container height based on slider
+            const containerWidth = canvas.width;
+            containerHeight = canvas.height * (currentVolumePercentage / 100);
+
+            // Adjust piston position visually
+            const pistonTopY = canvas.height - containerHeight - (pistonTop.offsetHeight / 2) + 2; // 2px border offset
+            pistonTop.style.top = `${pistonTopY}px`;
+            pistonTop.style.width = `${containerWidth}px`; // Match canvas width
+            pistonRod.style.top = `${pistonTopY - pistonRod.offsetHeight}px`;
+            pistonRod.style.left = `${containerWidth / 2 - pistonRod.offsetWidth / 2}px`;
+            pistonWrapper.style.height = `${canvas.height}px`; // Ensure wrapper covers full height
+
+            // Decay pressure over time
+            currentPressure *= PRESSURE_DECAY_RATE;
+
+            particles.forEach(p => p.update(containerWidth, containerHeight));
+
+            drawSimulation(containerHeight);
+
+            // Display pressure
+            const displayPressure = currentPressure * 10; // Scale for better visualization (kPa)
+            pressureOutput.textContent = `${displayPressure.toFixed(2)} kPa`;
+            updateChart(displayPressure);
+
+            animationFrameId = requestAnimationFrame(animate);
+        };
+
+        // --- Event Listeners and Initialization ---
+
+        // Handle volume slider changes
+        volumeSlider.addEventListener('input', () => {
+            currentVolumePercentage = parseInt(volumeSlider.value);
+            volumeValueSpan.textContent = currentVolumePercentage;
+            // When volume changes drastically, particles might get stuck.
+            // Re-initialize particles to ensure they are within the new bounds.
+            // This can cause a small "jump" but prevents particles from being outside the container.
+            const newContainerHeight = canvas.height * (currentVolumePercentage / 100);
+            initializeParticles(canvas.width, newContainerHeight);
+        });
+
+        // Responsive canvas resizing
+        window.addEventListener('resize', () => {
+            const containerWidth = canvas.parentElement.clientWidth;
+            canvas.width = containerWidth;
+            // Re-initialize particles with new dimensions
+            initializeParticles(canvas.width, canvas.height * (currentVolumePercentage / 100));
+            // Ensure piston top also resizes
+            pistonTop.style.width = `${canvas.width}px`;
+            drawSimulation(canvas.height * (currentVolumePercentage / 100));
+        });
+
+        // Initialize Chart.js
+        const initChart = () => {
+            const chartCtx = document.getElementById('pressureChart').getContext('2d');
+            pressureChart = new Chart(chartCtx, {
+                type: 'line',
+                data: chartData,
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            display: false // Hide x-axis labels as they're just empty strings
+                        },
+                        y: {
+                            beginAtZero: true,
+                            title: {
+                                display: true,
+                                text: '압력 (kPa)'
+                            },
+                            max: 100 // Max pressure for the graph, adjust if needed
+                        }
+                    },
+                    plugins: {
+                        legend: {
+                            display: false
+                        },
+                        tooltip: {
+                            enabled: false
+                        }
+                    },
+                    animation: {
+                        duration: 0 // Disable Chart.js animation for real-time feel
+                    }
+                }
+            });
+        };
+
+        // Initial setup on load
+        window.onload = () => {
+            // Set initial canvas width based on parent
+            const containerWidth = canvas.parentElement.clientWidth;
+            canvas.width = containerWidth;
+
+            initChart();
+            initializeParticles(canvas.width, canvas.height * (currentVolumePercentage / 100));
+            animate(); // Start the simulation
+        };
+    </script>
+</body>
+</html>
